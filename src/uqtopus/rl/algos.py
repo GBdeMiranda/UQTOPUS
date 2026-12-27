@@ -126,11 +126,12 @@ class PPO(sb3.PPO):
         Parameters:
             path: checkpoint saved by PPO.save.
             runner (ClosedLoopRunner): implements the saved policy contract.
-            **kwargs: passed to stable-baselines3's load.
+            **kwargs: passed to stable-baselines3's load. Device defaults to 'cpu'.
 
         Returns:
             PPO with its weights, optimizer and observation statistics restored.
         """
+        kwargs.setdefault("device", "cpu")
         model = super().load(
             path, env=_SpacesOnlyEnv(runner.spec), runner=runner, **kwargs
         )

@@ -157,6 +157,11 @@ def test_the_actor_stays_on_the_cpu(runner, tmp_path):
     assert PPO("MlpPolicy", runner, export_dir=tmp_path / "pol").device.type == "cpu"
 
 
+def test_a_loaded_model_stays_on_the_cpu(runner, tmp_path):
+    PPO("MlpPolicy", runner, export_dir=tmp_path / "pol").save(tmp_path / "model")
+    assert PPO.load(tmp_path / "model.zip", runner=runner).device.type == "cpu"
+
+
 @pytest.mark.parametrize("log_std", [-7.0, 3.0])
 def test_the_graph_draws_from_the_distribution_the_update_evaluates(
     runner, spec, tmp_path, log_std

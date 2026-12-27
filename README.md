@@ -326,6 +326,45 @@ myCustomSource
 }
 ```
 
+### 7. Draw a different case for each episode
+
+A `sampler` gives each episode its own values, drawn from the seed of the episode. They join the parameters of the case, so a key in `folder__file__variable` form lands in the template like any sampled parameter, and they stay in the episode's `attrs["sample"]`:
+
+```python
+def draw(rng):
+    return {"constant__transportProperties__nu": rng.uniform(1e-5, 2e-5)}
+
+runner = rl.ClosedLoopRunner(simulator, spec, reward_fn,
+                             controller_keys="system__controlDict__controller", sampler=draw)
+```
+
+To run chosen cases instead of draws, as when testing a policy, pass them to `collect`:
+
+```python
+runner.collect(artifact, n_episodes=2, samples=[{"constant__transportProperties__nu": 1e-5},
+                                                {"constant__transportProperties__nu": 2e-5}],
+               deterministic=True)
+```
+
+### 8. Train from a coarse mesh up to a fine one
+
+`train_levels` trains one model on a list of levels, each with its own runner, from the cheapest to the most faithful. The observation must mean the same thing on every level, so the same network drives them all. The model leaves a level after its `iterations`, or earlier once two consecutive scores there differ by less than `tolerance`:
+
+```python
+from functools import partial
+from uqtopus.rl.algos import PPO
+from uqtopus.rl.levels import Level, train_levels, validation_return
+
+levels = [Level("coarse", coarse_runner, iterations=60),
+          Level("medium", medium_runner, iterations=20),
+          Level("fine", fine_runner, iterations=10)]
+model = PPO("MlpPolicy", coarse_runner, n_episodes=8, export_dir="policies")
+train_levels(model, levels, score=partial(validation_return, samples=validation_cases),
+             every=5, tolerance=0.3, save="model")
+```
+
+`model.level_history` records each iteration with its wall time and each score; a model saved by `train_levels` and loaded with `PPO.load` resumes on the level it had not finished.
+
 _See [`src/uqtopus/policy_src/README.md`](https://github.com/GBdeMiranda/UQTOPUS/blob/main/src/uqtopus/policy_src/README.md) for the OpenFOAM controller library details_.
 
 ## Examples

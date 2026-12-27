@@ -43,6 +43,17 @@ def solver_with_probes(spec, case_dir, params):
     (root / "U").write_text(header + "".join(f"{t:g} ({t:g} 0 0)\n" for t in times))
 
 
+def layer_sampler(rng):
+    """Draws one of five layers."""
+    return {"layer": int(rng.integers(1, 6))}
+
+
+def sample_recording_solver(seen, spec, case_dir, params):
+    """The fake solver, keeping the layer each case was given."""
+    seen[case_dir.name] = params.get("layer")
+    fake_solver(spec)(case_dir, params)
+
+
 def recording_reward(seen, ds):
     """A zero reward, noting whether the run diverged and how many steps it was given."""
     seen.append((ds.attrs["diverged"], ds.sizes["time"]))
@@ -98,6 +109,45 @@ def test_each_episode_gets_its_own_seed(coeff_runner, artifact, kwargs, expected
 def test_one_seed_per_episode_is_required(coeff_runner, artifact):
     with pytest.raises(ValueError, match="seeds"):
         coeff_runner.collect(artifact, n_episodes=3, seeds=[1, 2])
+
+
+# ---------------------------------------------------------------------------
+# values drawn per episode
+# ---------------------------------------------------------------------------
+
+def test_the_sampler_draws_each_episode_from_its_seed(simulator, spec, artifact):
+    seen = {}
+    runner = make_runner(simulator, spec, partial(sample_recording_solver, seen, spec),
+                         sampler=layer_sampler)
+    rollout = runner.collect(artifact, n_episodes=4, iteration=2)
+
+    expected = [layer_sampler(np.random.default_rng(200000 + i))["layer"] for i in range(4)]
+    assert [seen[f"iter0002_ep{i:02d}"] for i in range(4)] == expected
+    assert [ds.attrs["sample"] for ds in rollout.episodes] == [{"layer": n} for n in expected]
+
+
+def test_given_samples_replace_the_draws(simulator, spec, artifact):
+    seen = {}
+    runner = make_runner(simulator, spec, partial(sample_recording_solver, seen, spec),
+                         sampler=layer_sampler)
+    rollout = runner.collect(artifact, n_episodes=2, samples=[{"layer": 3}, {"layer": 8}])
+
+    assert sorted(seen.values()) == [3, 8]
+    assert [ds.attrs["sample"] for ds in rollout.episodes] == [{"layer": 3}, {"layer": 8}]
+
+
+def test_one_sample_per_episode_is_required(coeff_runner, artifact):
+    with pytest.raises(ValueError, match="samples"):
+        coeff_runner.collect(artifact, n_episodes=3, samples=[{"layer": 1}])
+
+
+def test_without_a_sampler_the_case_gets_only_the_controller(simulator, spec, artifact):
+    rendered = []
+    runner = make_runner(simulator, spec, partial(recording_solver, rendered, spec))
+    rollout = runner.collect(artifact, n_episodes=2)
+
+    assert len(rendered) == 2
+    assert all("sample" not in ds.attrs for ds in rollout.episodes)
 
 
 def test_deterministic_collection_reaches_the_case(simulator, spec, artifact):

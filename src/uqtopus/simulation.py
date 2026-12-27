@@ -347,6 +347,7 @@ class OpenFOAMSimulator:
         qoi_variables: list[str],
         qoi_times: list[str] | str | None = None,
         experiment_name: str = "run",
+        fixed_params: dict[str, Any] | None = None,
     ) -> None:
         self.template_path = Path(template_path)
         self.solver_script = solver_script
@@ -354,6 +355,7 @@ class OpenFOAMSimulator:
         self.qoi_variables = qoi_variables
         self.qoi_times = qoi_times
         self.experiment_name = experiment_name
+        self.fixed_params: dict[str, Any] = dict(fixed_params) if fixed_params is not None else {}
         self._run_count: int = 0
 
         if not self.template_path.exists():
@@ -405,10 +407,12 @@ class OpenFOAMSimulator:
             "solver": self.solver_script,
         }
 
-        if verbose:
-            logger.info("Run %d: params=%s", idx, params)
+        merged_params = {**self.fixed_params, **params}
 
-        run_simulation(params=params, exp_config=exp_config, verbose=verbose)
+        if verbose:
+            logger.info("Run %d: params=%s", idx, merged_params)
+
+        run_simulation(params=merged_params, exp_config=exp_config, verbose=verbose)
 
         dataset = parse_openfoam_case(
             str(run_path),

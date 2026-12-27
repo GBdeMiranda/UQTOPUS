@@ -12,6 +12,7 @@ from .simulation import (
 from .sampler import generate_samples
 from .exceptions import SolverDivergedError
 from .adaptive_simulator import AdaptiveSimulator
+from .multifidelity_simulator import MultiFidelitySimulator
 from .utils import load_config, read_openfoam_field, parse_openfoam_case, read_uq_experiment
 
 from importlib.metadata import version
@@ -23,5 +24,6 @@ __all__ = [
     'run_uq_study', 'uq_simulation', 'run_simulation', 'generate_samples',
     'SolverDivergedError',
     'AdaptiveSimulator',
+    'MultiFidelitySimulator',
     'load_config', 'read_openfoam_field', 'parse_openfoam_case', 'read_uq_experiment',
 ]

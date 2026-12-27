@@ -8,6 +8,7 @@ back N trajectories.
 from __future__ import annotations
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import repeat
@@ -28,6 +29,20 @@ from .trajectory import read_trajectory
 logger = logging.getLogger(__name__)
 
 RunFn = Callable[[Path, dict[str, Any]], None]
+Sampler = Callable[[np.random.Generator], dict[str, Any]]
+
+
+def _keep_metadata(
+    episode: xr.Dataset,
+    sample: dict[str, Any] | None,
+    level: str | None = None,
+) -> xr.Dataset:
+    """Attach the sampled values and fidelity level to an episode dataset."""
+    if sample is not None:
+        episode.attrs["sample"] = dict(sample)
+    if level is not None:
+        episode.attrs["level"] = level
+    return episode
 
 
 @dataclass(frozen=True)
@@ -123,6 +138,10 @@ class ClosedLoopRunner:
         divergence_reward (float or None): reward of the step during which the
             solver diverged, kept as the last step of its episode. None leaves
             that step out.
+        sampler (callable or None): draws the values of one episode, as
+            sampler(rng) -> dict, with rng seeded by the seed of the episode.
+            The values join the params given to run_fn and are kept in the
+            episode's attrs['sample']. None draws nothing.
     """
 
     def __init__(
@@ -135,6 +154,7 @@ class ClosedLoopRunner:
         function_objects: Sequence[str] = (),
         run_fn: RunFn | None = None,
         divergence_reward: float | None = None,
+        sampler: Sampler | None = None,
     ) -> None:
         self.simulator = simulator
         self.spec = spec
@@ -145,6 +165,7 @@ class ClosedLoopRunner:
         self.function_objects = list(function_objects)
         self.run_fn = run_fn or self._run_locally
         self.divergence_reward = divergence_reward
+        self.sampler = sampler
 
     def collect(
         self,
@@ -155,6 +176,7 @@ class ClosedLoopRunner:
         iteration: int | None = None,
         n_jobs: int = 1,
         deterministic: bool = False,
+        samples: Sequence[dict[str, Any]] | None = None,
     ) -> Rollout:
         """
         Run n_episodes with one frozen policy and return their experience.
@@ -171,6 +193,8 @@ class ClosedLoopRunner:
             n_jobs (int): how many cases to run at once, on threads.
             deterministic (bool): apply the mean action instead of a draw, to
                 evaluate a policy.
+            samples (sequence of dict or None): the values of each episode, in
+                place of the sampler's draws, e.g. to evaluate on chosen cases.
 
         Returns:
             Rollout
@@ -184,9 +208,14 @@ class ClosedLoopRunner:
             seeds = [(iteration or 0) * 100_000 + i for i in range(n_episodes)]
         if len(seeds) != n_episodes:
             raise ValueError(f"got {len(seeds)} seeds for {n_episodes} episodes")
+        if samples is None and self.sampler is not None:
+            samples = [self.sampler(np.random.default_rng(int(seed))) for seed in seeds]
+        if samples is not None and len(samples) != n_episodes:
+            raise ValueError(f"got {len(samples)} samples for {n_episodes} episodes")
 
         name = artifact.path.stem if iteration is None else f"iter{iteration:04d}"
         case_dirs = [self.simulator.output_path / f"{name}_ep{i:02d}" for i in range(n_episodes)]
+        level = getattr(self.simulator, "current_level", None)
 
         with ThreadPoolExecutor(max_workers=n_jobs) as pool:
             results = list(
@@ -197,6 +226,8 @@ class ClosedLoopRunner:
                     [int(seed) for seed in seeds],
                     repeat(artifact.path.resolve()),
                     repeat(deterministic),
+                    repeat(None) if samples is None else samples,
+                    repeat(level),
                 )
             )
 
@@ -228,18 +259,27 @@ class ClosedLoopRunner:
         seed: int,
         policy_path: Path,
         deterministic: bool,
+        sample: dict[str, Any] | None,
+        level: str | None = None,
     ) -> tuple[xr.Dataset | None, EpisodeFailure | None]:
-        params = controller_params(
-            self.spec,
-            policy_path,
-            self.controller_keys,
-            seed=seed,
-            deterministic=deterministic,
+        params: dict[str, Any] = dict(getattr(self.simulator, "fixed_params", {}))
+        params.update(
+            controller_params(
+                self.spec,
+                policy_path,
+                self.controller_keys,
+                seed=seed,
+                deterministic=deterministic,
+            )
         )
+        if sample is not None:
+            params.update(sample)
 
+        start = time.perf_counter()
         try:
             self.run_fn(case_dir, params)
         except SolverDivergedError as exc:
+            self._record_simulator_run(time.perf_counter() - start, level)
             logger.warning("Episode %d diverged in %s", index, case_dir)
             reason = f"solver exited with code {exc.returncode}"
             try:
@@ -249,9 +289,16 @@ class ClosedLoopRunner:
                     index, case_dir, f"{reason}; no usable trajectory: {read_error}"
                 )
             kept = "partial kept" if episode.attrs["diverged"] else "every control step completed"
-            return episode, EpisodeFailure(index, case_dir, f"{reason}; {kept}")
+            failure = EpisodeFailure(index, case_dir, f"{reason}; {kept}")
+            return _keep_metadata(episode, sample, level), failure
 
-        return self._read_episode(case_dir, diverged=False), None
+        self._record_simulator_run(time.perf_counter() - start, level)
+        return _keep_metadata(self._read_episode(case_dir, diverged=False), sample, level), None
+
+    def _record_simulator_run(self, seconds: float, level: str | None) -> None:
+        """Credit one episode run when the simulator tracks per-level counts."""
+        if hasattr(self.simulator, "record_run"):
+            self.simulator.record_run(seconds, level=level)
 
     def _read_episode(self, case_dir: Path, diverged: bool) -> xr.Dataset:
         trajectory = read_trajectory(case_dir, self.spec)
